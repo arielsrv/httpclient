@@ -11,7 +11,9 @@ import (
 	"maps"
 	"net"
 	"net/http"
+	"slices"
 	"strconv"
+	"strings"
 	"time"
 
 	"github.com/bradfitz/gomemcache/memcache"
@@ -47,8 +49,12 @@ type Cache interface {
 // An entry outlives its freshness on purpose: once stale it can still answer a
 // conditional request, turning a refetch into a 304 that costs no body transfer.
 type cachedResponse struct {
-	StoredAt   time.Time     `json:"stored_at"`
-	Headers    http.Header   `json:"headers"`
+	StoredAt time.Time   `json:"stored_at"`
+	Headers  http.Header `json:"headers"`
+	// VaryValues records, for every request header the response's Vary names,
+	// the values the request that fetched it carried. Only a request presenting
+	// the same values may reuse the entry.
+	VaryValues http.Header   `json:"vary_values,omitempty"`
 	Body       []byte        `json:"body"`
 	FreshFor   time.Duration `json:"fresh_for"`
 	StatusCode int           `json:"status_code"`
@@ -84,27 +90,81 @@ func (r cachedResponse) validators() http.Header {
 
 // refreshedWith folds a 304 response into the entry: the body still stands, only
 // its freshness and the headers the origin resent are updated (RFC 9111 §4.3.4).
+//
+// The second result is false when the merged headers forbid reuse (no-store,
+// max-age=0, …): the body may answer the request at hand, but the entry must not
+// be stored again with a lifetime the origin just revoked.
 func (r cachedResponse) refreshedWith(
 	notModified http.Header,
 	defaultTTL time.Duration,
 	now time.Time,
-) cachedResponse {
+) (cachedResponse, bool) {
 	headers := make(http.Header, len(r.Headers))
 	maps.Copy(headers, r.Headers)
+	if notModified.Get(ageHeader) == "" {
+		// The stored Age described the original response; a 304 without one is
+		// first-hand, so the old value would wrongly shorten the new lifetime.
+		headers.Del(ageHeader)
+	}
 	maps.Copy(headers, notModified)
 
-	refreshed := cachedResponse{
+	freshFor, storable := freshnessFor(headers, defaultTTL)
+
+	return cachedResponse{
 		StatusCode: r.StatusCode,
 		Headers:    headers,
+		VaryValues: r.VaryValues,
 		Body:       r.Body,
 		StoredAt:   now,
-		FreshFor:   r.FreshFor,
-	}
-	if freshFor, storable := freshnessFor(headers, defaultTTL); storable {
-		refreshed.FreshFor = freshFor
-	}
+		FreshFor:   max(0, freshFor),
+	}, storable
+}
 
-	return refreshed
+// varyNames returns the request header names a response's Vary lists, in
+// canonical form. It is empty when the response does not vary.
+func varyNames(headers http.Header) []string {
+	var names []string
+	for _, line := range headers.Values(varyHeader) {
+		for name := range strings.SplitSeq(line, ",") {
+			if name = strings.TrimSpace(name); name != "" {
+				names = append(names, http.CanonicalHeaderKey(name))
+			}
+		}
+	}
+	return names
+}
+
+// requestValues collects the values of the named headers across the request's
+// header maps, in argument order.
+func requestValues(names []string, requestHeaders []http.Header) http.Header {
+	if len(names) == 0 {
+		return nil
+	}
+	values := make(http.Header, len(names))
+	for _, name := range names {
+		var collected []string
+		for _, header := range requestHeaders {
+			collected = append(collected, header.Values(name)...)
+		}
+		values[name] = collected
+	}
+	return values
+}
+
+// matchesVary reports whether a request with these headers selects the same
+// variant the entry was stored for (RFC 9111 §4.1).
+func (r cachedResponse) matchesVary(requestHeaders []http.Header) bool {
+	names := varyNames(r.Headers)
+	if len(names) == 0 {
+		return true
+	}
+	current := requestValues(names, requestHeaders)
+	for _, name := range names {
+		if !slices.Equal(r.VaryValues[name], current[name]) {
+			return false
+		}
+	}
+	return true
 }
 
 // KVS serializes cache entries on their way to and from a Cache backend.
@@ -411,6 +471,11 @@ func (r MemcachedConfig) servers() []string {
 	return []string{net.JoinHostPort(host, strconv.Itoa(port))}
 }
 
+// memcachedMaxRelativeTTL is the longest expiration Memcached reads as relative.
+// Anything larger is taken as an absolute Unix timestamp — so a one-year TTL
+// would land in 1971 and expire on arrival.
+const memcachedMaxRelativeTTL = 30 * 24 * time.Hour
+
 // MemcachedClientCache is a Cache backed by Memcached. Call Close when the client
 // is done with it.
 type MemcachedClientCache struct {
@@ -426,6 +491,20 @@ func NewMemcachedClientCache(config MemcachedConfig) *MemcachedClientCache {
 		client:     client,
 		storeCache: newStoreCache(memcachestore.NewMemcache(client)),
 	}
+}
+
+// Set stores value under key, capping the TTL at Memcached's 30-day relative
+// limit. A capped entry simply gets refetched sooner than its max-age allows.
+func (r *MemcachedClientCache) Set(
+	ctx context.Context,
+	key string,
+	value []byte,
+	ttl ...time.Duration,
+) error {
+	if len(ttl) > 0 && ttl[0] > memcachedMaxRelativeTTL {
+		ttl = []time.Duration{memcachedMaxRelativeTTL}
+	}
+	return r.storeCache.Set(ctx, key, value, ttl...)
 }
 
 // Ping checks that at least one node is reachable.

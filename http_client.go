@@ -219,6 +219,11 @@ func (r *HTTPClient) doRequest[T any](
 	if caching {
 		key = r.httpKeyGenerator.Generate(method, url, headers...)
 		entry = r.cachedEntry(ctx, key)
+		if entry != nil && !entry.matchesVary(headers) {
+			// Stored for another variant: neither servable nor a valid base for a
+			// conditional request. The fresh response will replace it.
+			entry = nil
+		}
 		if entry != nil && !entry.mustRevalidate(time.Now()) {
 			if cached, cacheErr := responseFromCache[T](*entry, headers); cacheErr == nil {
 				return cached, nil
@@ -257,8 +262,12 @@ func (r *HTTPClient) doRequest[T any](
 	// 304 means our copy is still good: serve it, and put it back with the
 	// freshness the origin just granted.
 	if entry != nil && response.StatusCode == http.StatusNotModified {
-		refreshed := entry.refreshedWith(response.Header, r.defaultCacheTTL, time.Now())
-		r.cacheAsync(ctx, key, refreshed, refreshed.FreshFor+r.revalidationWindow)
+		refreshed, storable := entry.refreshedWith(response.Header, r.defaultCacheTTL, time.Now())
+		if storable {
+			r.cacheAsync(ctx, key, refreshed, refreshed.FreshFor+r.revalidationWindow)
+		}
+		// Not storable: the stored copy is left as it was — already stale, so the
+		// next request revalidates again instead of trusting a revoked lifetime.
 		return responseFromCache[T](refreshed, headers)
 	}
 
@@ -282,7 +291,7 @@ func (r *HTTPClient) doRequest[T any](
 			r.cacheAsync(
 				ctx,
 				key,
-				httpResponse.toCacheEntry(freshFor),
+				httpResponse.toCacheEntry(freshFor, headers),
 				freshFor+r.revalidationWindow,
 			)
 		}
