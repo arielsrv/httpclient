@@ -11,6 +11,7 @@ const (
 	cacheControlHeader = "Cache-Control"
 	expiresHeader      = "Expires"
 	dateHeader         = "Date"
+	ageHeader          = "Age"
 	varyHeader         = "Vary"
 
 	etagHeader            = "ETag"
@@ -23,23 +24,35 @@ const (
 	directiveMaxAge  = "max-age"
 )
 
-// freshnessFor derives how long a response carrying these headers stays fresh.
-// The second result is false when it must not be stored at all.
+// freshnessFor derives how long a response carrying these headers stays fresh
+// from now on: its freshness lifetime minus the age an upstream cache already
+// spent (RFC 9111 §4.2). The second result is false when it must not be stored
+// at all, which includes a response that arrives already stale.
 func freshnessFor(headers http.Header, defaultTTL time.Duration) (time.Duration, bool) {
 	directives := parseCacheControl(headers.Get(cacheControlHeader))
 	if directives.has(directiveNoStore) {
 		return 0, false
 	}
 
+	lifetime := defaultTTL
 	if maxAge, found := directives.duration(directiveMaxAge); found {
-		return maxAge, maxAge > 0
+		lifetime = maxAge
+	} else if ttl, expiresFound := freshnessFromExpires(headers); expiresFound {
+		lifetime = ttl
 	}
 
-	if ttl, found := freshnessFromExpires(headers); found {
-		return ttl, true
-	}
+	remaining := lifetime - ageOf(headers)
+	return remaining, remaining > 0
+}
 
-	return defaultTTL, defaultTTL > 0
+// ageOf returns the Age header as a duration: how long the response already sat
+// in a cache upstream. Absent or malformed values count as zero.
+func ageOf(headers http.Header) time.Duration {
+	seconds, err := strconv.Atoi(strings.TrimSpace(headers.Get(ageHeader)))
+	if err != nil || seconds < 0 {
+		return 0
+	}
+	return time.Duration(seconds) * time.Second
 }
 
 // cacheControl holds the directives of a Cache-Control header. Valueless

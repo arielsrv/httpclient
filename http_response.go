@@ -35,11 +35,16 @@ func newHTTPResponse[T any](
 
 // toCacheEntry captures the parts of the response worth storing, valid for
 // freshFor. The decoded data is left out: it is rebuilt from the body on the way
-// back, which keeps the entry usable from any type parameter.
-func (r HTTPResponse[T]) toCacheEntry(freshFor time.Duration) cachedResponse {
+// back, which keeps the entry usable from any type parameter. requestHeaders are
+// the headers the request was sent with, recorded for the ones Vary names.
+func (r HTTPResponse[T]) toCacheEntry(
+	freshFor time.Duration,
+	requestHeaders []http.Header,
+) cachedResponse {
 	return cachedResponse{
 		StatusCode: r.raw.StatusCode,
 		Headers:    r.raw.Header,
+		VaryValues: requestValues(varyNames(r.raw.Header), requestHeaders),
 		Body:       r.bodyBytes,
 		StoredAt:   time.Now(),
 		FreshFor:   freshFor,
@@ -127,9 +132,10 @@ func (r HTTPResponse[T]) Revalidate() bool {
 // Responses that carry no freshness information fall back to defaultTTL.
 //
 // Only successful responses are cacheable; no-store, max-age=0 and Vary: *
-// opt out.
+// opt out. 206 Partial Content is excluded as well: it holds a slice of the
+// resource, and serving it to a request for the whole would truncate it.
 func (r HTTPResponse[T]) Cacheable(defaultTTL time.Duration) (time.Duration, bool) {
-	if r.raw == nil || !r.IsSuccess() {
+	if r.raw == nil || !r.IsSuccess() || r.raw.StatusCode == http.StatusPartialContent {
 		return 0, false
 	}
 

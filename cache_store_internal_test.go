@@ -439,11 +439,12 @@ func TestCachedResponse_RefreshedWith(t *testing.T) {
 		FreshFor: time.Minute,
 	}
 
-	refreshed := entry.refreshedWith(http.Header{
+	refreshed, storable := entry.refreshedWith(http.Header{
 		cacheControlHeader: {"max-age=300"},
 		"X-Served-By":      {"edge-7"},
 	}, DefaultCacheTTL, now)
 
+	assert.True(t, storable)
 	assert.Equal(t, entry.Body, refreshed.Body, "the body is what a 304 lets us keep")
 	assert.Equal(t, http.StatusOK, refreshed.StatusCode, "not the 304's status")
 	assert.Equal(t, now, refreshed.StoredAt)
@@ -453,4 +454,104 @@ func TestCachedResponse_RefreshedWith(t *testing.T) {
 		"headers the 304 omitted are preserved")
 	assert.Equal(t, "max-age=60", entry.Headers.Get(cacheControlHeader),
 		"the original entry must not be mutated")
+}
+
+func TestCachedResponse_RefreshedWithRevokedFreshness(t *testing.T) {
+	t.Parallel()
+	entry := cachedResponse{
+		StatusCode: http.StatusOK,
+		Headers:    http.Header{cacheControlHeader: {"max-age=60"}},
+		Body:       []byte(`{}`),
+		StoredAt:   time.Now().Add(-time.Hour),
+		FreshFor:   time.Minute,
+	}
+
+	for _, directive := range []string{"no-store", "max-age=0"} {
+		refreshed, storable := entry.refreshedWith(
+			http.Header{cacheControlHeader: {directive}}, DefaultCacheTTL, time.Now())
+		assert.False(t, storable, directive)
+		assert.Zero(t, refreshed.FreshFor, "%s must not inherit the old lifetime", directive)
+	}
+}
+
+func TestCachedResponse_RefreshedWithDropsStaleAge(t *testing.T) {
+	t.Parallel()
+	entry := cachedResponse{
+		StatusCode: http.StatusOK,
+		Headers:    http.Header{cacheControlHeader: {"max-age=60"}, ageHeader: {"50"}},
+		FreshFor:   10 * time.Second,
+	}
+
+	refreshed, storable := entry.refreshedWith(http.Header{}, DefaultCacheTTL, time.Now())
+	require.True(t, storable)
+	assert.Equal(t, time.Minute, refreshed.FreshFor,
+		"the original response's Age must not shorten a first-hand 304")
+
+	refreshed, storable = entry.refreshedWith(
+		http.Header{ageHeader: {"20"}}, DefaultCacheTTL, time.Now())
+	require.True(t, storable)
+	assert.Equal(t, 40*time.Second, refreshed.FreshFor, "a 304's own Age does count")
+}
+
+func TestFreshnessFor_SubtractsAge(t *testing.T) {
+	t.Parallel()
+	cases := []struct {
+		headers   http.Header
+		name      string
+		want      time.Duration
+		wantStore bool
+	}{
+		{
+			name:      "max-age minus age",
+			headers:   http.Header{cacheControlHeader: {"max-age=60"}, ageHeader: {"15"}},
+			want:      45 * time.Second,
+			wantStore: true,
+		},
+		{
+			name:    "stale on arrival",
+			headers: http.Header{cacheControlHeader: {"max-age=60"}, ageHeader: {"60"}},
+			want:    0,
+		},
+		{
+			name:      "malformed age is ignored",
+			headers:   http.Header{cacheControlHeader: {"max-age=60"}, ageHeader: {"soon"}},
+			want:      time.Minute,
+			wantStore: true,
+		},
+		{
+			name:      "default TTL ages too",
+			headers:   http.Header{ageHeader: {"60"}},
+			want:      DefaultCacheTTL - time.Minute,
+			wantStore: true,
+		},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			got, store := freshnessFor(tc.headers, DefaultCacheTTL)
+			assert.Equal(t, tc.wantStore, store)
+			if tc.wantStore {
+				assert.Equal(t, tc.want, got)
+			}
+		})
+	}
+}
+
+func TestCachedResponse_MatchesVary(t *testing.T) {
+	t.Parallel()
+	request := []http.Header{{"X-Tenant": {"a"}}, {"Accept-Language": {"es"}}}
+	entry := cachedResponse{
+		Headers:    http.Header{varyHeader: {"x-tenant, Accept-Language"}},
+		VaryValues: requestValues([]string{"X-Tenant", "Accept-Language"}, request),
+	}
+
+	assert.True(t, entry.matchesVary(request), "the same values select the same variant")
+	assert.False(
+		t,
+		entry.matchesVary([]http.Header{{"X-Tenant": {"b"}, "Accept-Language": {"es"}}}),
+	)
+	assert.False(t, entry.matchesVary([]http.Header{{"Accept-Language": {"es"}}}),
+		"a missing header is a different variant")
+	assert.True(t, cachedResponse{Headers: http.Header{}}.matchesVary(request),
+		"a response without Vary matches every request")
 }
