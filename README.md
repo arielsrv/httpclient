@@ -274,13 +274,16 @@ task test         # mocks, full suite, race suite
 task test:race    # go test -race -short -count 5
 task test:integration  # Redis/Memcached via testcontainers (needs Docker)
 task test:nil     # nilaway
-task lint         # golangci-lint --fix, gofumpt, betteralign (root + examples)
+task lint         # golangci-lint --fix, gofumpt, betteralign (root + examples), markdownlint
+task lint:md      # markdownlint (needs Node; config in .markdownlint-cli2.jsonc)
 task download     # go work sync + tidy both modules
 task upgrade      # go-mod-upgrade
 ```
 
-Everything is also reachable without Task, since the linters and generators are
-declared as Go tool dependencies:
+Everything is also reachable without Task. The linters and generators are
+declared as Go tool dependencies in a separate [`tools`](tools/go.mod) module that
+is part of the workspace, so `go tool …` works from the repository root while
+importers of the library never see them in their module graph:
 
 ```sh
 go test ./...
@@ -311,6 +314,7 @@ pull request:
 | `test` | Full suite with coverage, plus `-race -count 5` on the short suite |
 | `integration` | Cache backend tests against real Redis and Memcached containers |
 | `vuln` | `govulncheck` |
+| `markdown` | `markdownlint-cli2` over every `.md` file |
 
 Coverage output is uploaded as a build artifact.
 [`.github/workflows/codeql.yml`](.github/workflows/codeql.yml) runs CodeQL on the

@@ -26,6 +26,8 @@ jobs:
         with:
           go-version-file: go.mod
           cache: true
+          # The workspace spans the library, examples and tools modules.
+          cache-dependency-path: "**/go.sum"
 
       - name: Vet
         run: go vet ./...
@@ -47,6 +49,8 @@ jobs:
         with:
           go-version-file: go.mod
           cache: true
+          # The workspace spans the library, examples and tools modules.
+          cache-dependency-path: "**/go.sum"
 
       # golangci-lint, gofumpt and mockery are declared as tool dependencies in
       # go.mod, so their versions match what developers run locally.
@@ -84,6 +88,8 @@ jobs:
         with:
           go-version-file: go.mod
           cache: true
+          # The workspace spans the library, examples and tools modules.
+          cache-dependency-path: "**/go.sum"
 
       # -short leaves out the container-backed cache tests; the integration job
       # covers those against real backends.
@@ -116,6 +122,8 @@ jobs:
         with:
           go-version-file: go.mod
           cache: true
+          # The workspace spans the library, examples and tools modules.
+          cache-dependency-path: "**/go.sum"
 
       # Containers are started by testcontainers from inside the tests, using the
       # Docker daemon already present on the runner.
@@ -132,6 +140,17 @@ jobs:
         with:
           go-version-file: go.mod
           cache: true
+          # The workspace spans the library, examples and tools modules.
+          cache-dependency-path: "**/go.sum"
 
       - name: govulncheck
         run: go tool govulncheck ./...
+
+  markdown:
+    name: Markdown
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+
+      # Uses .markdownlint-cli2.jsonc; run locally with `task lint:md`.
+      - uses: DavidAnson/markdownlint-cli2-action@v25
