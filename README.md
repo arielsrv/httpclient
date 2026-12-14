@@ -3,6 +3,8 @@
 [![CI](https://github.com/arielsrv/httpclient/actions/workflows/ci.yml/badge.svg)](https://github.com/arielsrv/httpclient/actions/workflows/ci.yml)
 [![Go Reference](https://pkg.go.dev/badge/github.com/arielsrv/httpclient.svg)](https://pkg.go.dev/github.com/arielsrv/httpclient)
 [![Go Report Card](https://goreportcard.com/badge/github.com/arielsrv/httpclient)](https://goreportcard.com/report/github.com/arielsrv/httpclient)
+[![Release](https://img.shields.io/github/v/release/arielsrv/httpclient)](https://github.com/arielsrv/httpclient/releases)
+[![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](LICENSE)
 
 A typed HTTP client for Go, built on `net/http`. Responses deserialize into the
 type you ask for, non-2xx statuses are values rather than errors, and an optional
@@ -20,19 +22,19 @@ response, err := client.Get[[]User](ctx, "https://api.example.com/users")
 - **Content negotiation** — JSON, XML and `x-www-form-urlencoded` request bodies; responses decoded from the response `Content-Type` (including `+json` / `+xml` suffixes) or forced by the caller's `Accept` header.
 - **Binary downloads** — `Download` / `DownloadAsync` return raw bytes, no codec involved.
 - **Async** — every verb has an `…Async` twin returning a `Future[T]` you `Await()`.
-- **HTTP cache** — freshness from `Cache-Control` / `Expires`, conditional revalidation via `ETag` / `Last-Modified`, `no-store` / `no-cache` / `Vary: *` honored. Cache writes happen off the request path.
+- **HTTP cache** — freshness from `Cache-Control` / `Expires` (minus `Age`), conditional revalidation via `ETag` / `Last-Modified`, `Vary`, `no-store` and `no-cache` honored. Cache writes happen off the request path.
 - **Pluggable cache backends** — Ristretto (in-process), Redis, Memcached, or your own `Cache` implementation.
 - **Connection pooling** — sensible `http.Transport` defaults, tunable or shareable across clients.
 
 ## Requirements
 
-Go **1.27.1** or newer — the API relies on generic methods (`client.Get[T]`,
+Go **1.27.5** or newer — the API relies on generic methods (`client.Get[T]`,
 `response.As[E]`).
 
 ## Install
 
 ```sh
-go get github.com/arielsrv/httpclient
+go get github.com/arielsrv/httpclient@latest
 ```
 
 ## Quick start
@@ -168,12 +170,17 @@ Behavior:
 
 - Freshness comes from `Cache-Control: max-age`, then `Expires`, then
   `WithDefaultCacheTTL` (5 minutes by default; `0` caches only what the server
-  explicitly marks cacheable).
+  explicitly marks cacheable). The `Age` an upstream cache reports is subtracted,
+  so a response that arrives already stale is not stored.
 - `no-store`, `max-age=0` and `Vary: *` opt out of storage; `no-cache` forces
-  revalidation before reuse.
+  revalidation before reuse. `206 Partial Content` is never stored.
+- A response with `Vary` is reused only by requests carrying the same values for
+  the headers it names (e.g. a tenant header). One variant is kept per key, so
+  alternating variants replace each other.
 - A stale entry is kept for the revalidation window and turned into a
   conditional request (`If-None-Match` / `If-Modified-Since`); a `304` refreshes
-  it without transferring the body.
+  it without transferring the body. A `304` that carries `no-store` or
+  `max-age=0` answers the request but does not make the entry fresh again.
 - The cache is best-effort: a miss and an unreachable backend are the same thing,
   and the request falls through to the network.
 - Keys include the method, URL and the headers that select a representation
@@ -196,6 +203,9 @@ memcachedCache := httpclient.NewMemcachedClientCache(httpclient.MemcachedConfig{
 })
 if err := memcachedCache.Ping(); err != nil { log.Fatal(err) }
 ```
+
+Memcached reads expirations over 30 days as absolute timestamps, so its TTLs are
+capped at 30 days; longer-lived entries are just refetched sooner.
 
 Any type implementing `Cache` works — a missing key must be reported as
 `(nil, false, nil)`, never as an error.
@@ -308,3 +318,7 @@ Go and Actions code on push, pull request and weekly.
 
 Both workflows resolve the Go toolchain from `go.mod` (`setup-go`'s
 `go-version-file`), so the `go` directive is the single source of truth.
+
+## License
+
+[MIT](LICENSE)
