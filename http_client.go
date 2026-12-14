@@ -333,16 +333,19 @@ func (r *HTTPClient) cacheAsync(
 	done := make(chan struct{})
 	r.pendingWrites.Store(key, done)
 
+	// Each write unregisters only itself: a later write to the same key may have
+	// replaced this entry already, and deleting it would let reads skip waiting
+	// for that one.
 	err := r.pool.Go(func() {
 		defer func() {
-			r.pendingWrites.Delete(key)
+			r.pendingWrites.CompareAndDelete(key, done)
 			close(done)
 		}()
 		_ = r.kvs.Set(cacheCtx, key, entry, ttl)
 	})
 	if err != nil {
 		// Pool stopped: the task will never run, so release the waiters.
-		r.pendingWrites.Delete(key)
+		r.pendingWrites.CompareAndDelete(key, done)
 		close(done)
 	}
 }
