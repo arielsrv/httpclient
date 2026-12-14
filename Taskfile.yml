@@ -21,6 +21,11 @@ tasks:
         vars: { DIR: examples }
       - task: lint-tools
         vars: { DIR: . }
+      - task: lint:md
+  # markdownlint over every .md, configured by .markdownlint-cli2.jsonc.
+  lint:md:
+    cmds:
+      - npx -y markdownlint-cli2@0.24.2
   test:nil:
     cmds:
       - go tool nilaway ./...
@@ -42,16 +47,21 @@ tasks:
       - task: test:mock
       - go test -v ./...
       - task: test:race
+  # The dev tools live in their own module (tools/go.mod) so that importing the
+  # library does not pull them into the importer's module graph. `go tool X`
+  # still works from any workspace module.
   download:
     cmds:
       - go work sync
       - (cd examples || exit ; go mod tidy)
       - (cd examples || exit ; go build ./...)
+      - (cd tools || exit ; go mod tidy)
       - go mod tidy
   upgrade:
     cmds:
       - go mod tidy
       - (cd examples || exit ; go mod tidy)
+      - (cd tools || exit ; go mod tidy)
       - go tool go-mod-upgrade
   default:
     cmds:

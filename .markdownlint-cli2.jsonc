@@ -1,0 +1,15 @@
+// markdownlint config: https://github.com/DavidAnson/markdownlint
+// Run locally with `npx markdownlint-cli2@0.24.2` (or `task lint:md`).
+{
+  "config": {
+    "default": true,
+    // Prose and tables are wrapped by hand; long code lines and tables are fine.
+    "MD013": false,
+    // Badges and inline HTML are allowed where GitHub renders them.
+    "MD033": false,
+    // Go code blocks are gofmt-formatted, which indents with tabs.
+    "MD010": { "code_blocks": false }
+  },
+  "globs": ["**/*.md"],
+  "ignores": [".git", ".idea", ".claude", "**/node_modules"]
+}
